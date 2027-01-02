@@ -114,3 +114,19 @@ TEST_CASE("event::complete - triggered on exact completion", "[event][complete]"
   t.step(100);
   REQUIRE(completed);
 }
+
+TEST_CASE("event::complete - listener registered inside step callback fires on same completion", "[event][complete]") {
+  auto t = tweeny::from(0).to(100).during(10U).build();
+
+  bool completed = false;
+  t.on(tweeny::event::step, [&](auto & tween) {
+    tween.on(tweeny::event::complete, [&](auto &) {
+      completed = true;
+      return tweeny::event::response::ok;
+    });
+    return tweeny::event::response::unsubscribe;
+  });
+
+  t.step(10);
+  REQUIRE(completed);
+}

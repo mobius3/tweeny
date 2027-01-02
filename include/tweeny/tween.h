@@ -368,7 +368,10 @@ namespace tweeny {
       auto invoke_listeners(std::vector<callback_t>& listeners) -> void;
       auto invoke_keyframe_listeners(std::size_t old_keyframe_index, std::size_t new_keyframe_index) -> void;
       auto render(uint32_t target_frame) const -> tween_value_t;
+      auto render_at(uint32_t target_frame, std::size_t base_key_frame_idx) const -> tween_value_t;
+      auto interpolate_segment(uint32_t target_frame, std::size_t base_key_frame_idx) const -> tween_value_t;
       [[nodiscard]] auto find_key_frame_index(uint32_t frame) const -> std::size_t;
+      [[nodiscard]] auto find_key_frame_index_hinted(uint32_t frame, std::size_t hint) const -> std::size_t;
   };
 }
 

@@ -46,21 +46,39 @@ auto tweeny::tween<FirstValueType, RemainingValueTypes...>::find_key_frame_index
   return i;
 }
 
+template <typename FirstValueType, typename... RemainingValueTypes>
+auto tweeny::tween<FirstValueType, RemainingValueTypes...>::find_key_frame_index_hinted(uint32_t frame, std::size_t hint) const -> size_t {
+  const std::size_t n = key_frames.size();
+  if (n <= 1) return 0;
+  if (hint < n && frame >= key_frames[hint].position) {
+    if (hint + 1 == n || frame < key_frames[hint + 1].position) {
+      return hint;
+    }
+    const std::size_t next = hint + 1;
+    if (next + 1 == n || frame < key_frames[next + 1].position) {
+      return next;
+    }
+  }
+  return find_key_frame_index(frame);
+}
 
 template <typename FirstValueType, typename... RemainingValueTypes>
 auto tweeny::tween<FirstValueType, RemainingValueTypes...>::seek(const uint32_t target_frame) -> tween_value_t {
   const std::size_t old_keyframe_index = current_keyframe_index;
   const std::size_t new_keyframe_index = find_key_frame_index(target_frame);
 
-  current_value = render(target_frame);
+  current_value = render_at(target_frame, new_keyframe_index);
   current_frame = target_frame;
   current_keyframe_index = new_keyframe_index;
 
-  invoke_keyframe_listeners(old_keyframe_index, new_keyframe_index);
-  invoke_listeners(seek_listeners);
-  invoke_listeners(update_listeners);
+  if (old_keyframe_index != new_keyframe_index &&
+      (!keyframe_leave_listeners.empty() || !keyframe_enter_listeners.empty())) {
+    invoke_keyframe_listeners(old_keyframe_index, new_keyframe_index);
+  }
+  if (!seek_listeners.empty()) invoke_listeners(seek_listeners);
+  if (!update_listeners.empty()) invoke_listeners(update_listeners);
 
-  if (progress() >= 1.0f) {
+  if (!complete_listeners.empty() && progress() >= 1.0f) {
     invoke_listeners(complete_listeners);
   }
 
@@ -77,11 +95,14 @@ auto tweeny::tween<FirstValueType, RemainingValueTypes...>::jump(std::size_t tar
   current_frame = target_frame;
   current_keyframe_index = target_key_frame;
 
-  invoke_keyframe_listeners(old_keyframe_index, target_key_frame);
-  invoke_listeners(jump_listeners);
-  invoke_listeners(update_listeners);
+  if (old_keyframe_index != target_key_frame &&
+      (!keyframe_leave_listeners.empty() || !keyframe_enter_listeners.empty())) {
+    invoke_keyframe_listeners(old_keyframe_index, target_key_frame);
+  }
+  if (!jump_listeners.empty()) invoke_listeners(jump_listeners);
+  if (!update_listeners.empty()) invoke_listeners(update_listeners);
 
-  if (progress() >= 1.0f) {
+  if (!complete_listeners.empty() && progress() >= 1.0f) {
     invoke_listeners(complete_listeners);
   }
 
@@ -101,17 +122,20 @@ auto tweeny::tween<FirstValueType, RemainingValueTypes...>::step(const int32_t f
     target_frame += static_cast<uint32_t>(frames);
   }
 
-  const std::size_t new_keyframe_index = find_key_frame_index(target_frame);
+  const std::size_t new_keyframe_index = find_key_frame_index_hinted(target_frame, old_keyframe_index);
 
-  current_value = render(target_frame);
+  current_value = render_at(target_frame, new_keyframe_index);
   current_frame = target_frame;
   current_keyframe_index = new_keyframe_index;
 
-  invoke_keyframe_listeners(old_keyframe_index, new_keyframe_index);
-  invoke_listeners(step_listeners);
-  invoke_listeners(update_listeners);
+  if (old_keyframe_index != new_keyframe_index &&
+      (!keyframe_leave_listeners.empty() || !keyframe_enter_listeners.empty())) {
+    invoke_keyframe_listeners(old_keyframe_index, new_keyframe_index);
+  }
+  if (!step_listeners.empty()) invoke_listeners(step_listeners);
+  if (!update_listeners.empty()) invoke_listeners(update_listeners);
 
-  if (progress() >= 1.0f) {
+  if (!complete_listeners.empty() && progress() >= 1.0f) {
     invoke_listeners(complete_listeners);
   }
 
@@ -183,9 +207,9 @@ auto tweeny::tween<FirstValueType, RemainingValueTypes...>::on(detail::event::up
 
 template <typename FirstValueType, typename... RemainingValueTypes>
 auto tweeny::tween<FirstValueType, RemainingValueTypes...>::invoke_listeners(std::vector<callback_t>& listeners) -> void {
-  std::vector<std::size_t> to_remove;
-  to_remove.reserve(listeners.size());
+  if (listeners.empty()) return;
 
+  std::vector<std::size_t> to_remove;
   for (std::size_t i = 0; i < listeners.size(); ++i) {
     const auto resp = listeners[i](*this);
     if (resp == event::response::unsubscribe) {
@@ -237,7 +261,7 @@ auto tweeny::tween<FirstValueType, RemainingValueTypes...>::invoke_keyframe_list
 }
 
 template <typename FirstValueType, typename... RemainingValueTypes>
-auto tweeny::tween<FirstValueType, RemainingValueTypes...>::render(uint32_t target_frame) const -> tween_value_t {
+auto tweeny::tween<FirstValueType, RemainingValueTypes...>::interpolate_segment(uint32_t target_frame, std::size_t base_key_frame_idx) const -> tween_value_t {
   constexpr std::size_t ValuesCount = sizeof...(RemainingValueTypes) + 1;
 
   const auto as_return_value = [](const auto & val) -> tween_value_t {
@@ -248,34 +272,12 @@ auto tweeny::tween<FirstValueType, RemainingValueTypes...>::render(uint32_t targ
     }
   };
 
-  if (key_frames.empty()) {
-    if constexpr (ValuesCount == 1) {
-      return FirstValueType{};
-    } else {
-      return typename key_frame_t::values_t{};
-    }
+  if (base_key_frame_idx + 1 >= key_frames.size()) {
+    return as_return_value(key_frames.back().values);
   }
 
-  const auto & first_key_frame = key_frames.front();
-  const auto & last_key_frame = key_frames.back();
-
-  target_frame = std::clamp(
-    target_frame,
-    first_key_frame.position,
-    last_key_frame.position
-  );
-
-  if (target_frame <= first_key_frame.position) return as_return_value(first_key_frame.values);
-  if (target_frame >= last_key_frame.position) return as_return_value(last_key_frame.values);
-
-  std::size_t base_key_key_frame_idx = find_key_frame_index(target_frame);
-
-  if (base_key_key_frame_idx + 1 >= key_frames.size()) {
-    return as_return_value(last_key_frame.values);
-  }
-
-  const key_frame_t & base_key_frame = key_frames[base_key_key_frame_idx];
-  const key_frame_t & next_key_frame = key_frames[base_key_key_frame_idx + 1];
+  const key_frame_t & base_key_frame = key_frames[base_key_frame_idx];
+  const key_frame_t & next_key_frame = key_frames[base_key_frame_idx + 1];
 
   const int64_t base_kf_position = base_key_frame.position;
   const uint32_t target_kf_position = next_key_frame.position;
@@ -297,6 +299,64 @@ auto tweeny::tween<FirstValueType, RemainingValueTypes...>::render(uint32_t targ
   );
 
   return as_return_value(values);
+}
+
+template <typename FirstValueType, typename... RemainingValueTypes>
+auto tweeny::tween<FirstValueType, RemainingValueTypes...>::render_at(uint32_t target_frame, std::size_t base_key_frame_idx) const -> tween_value_t {
+  constexpr std::size_t ValuesCount = sizeof...(RemainingValueTypes) + 1;
+
+  const auto as_return_value = [](const auto & val) -> tween_value_t {
+    if constexpr (ValuesCount == 1) {
+      return std::get<0>(val);
+    } else {
+      return val;
+    }
+  };
+
+  if (key_frames.empty()) {
+    if constexpr (ValuesCount == 1) {
+      return FirstValueType{};
+    } else {
+      return typename key_frame_t::values_t{};
+    }
+  }
+
+  const auto & first_key_frame = key_frames.front();
+  if (target_frame <= first_key_frame.position) return as_return_value(first_key_frame.values);
+
+  const auto & last_key_frame = key_frames.back();
+  if (target_frame >= last_key_frame.position) return as_return_value(last_key_frame.values);
+
+  return interpolate_segment(target_frame, base_key_frame_idx);
+}
+
+template <typename FirstValueType, typename... RemainingValueTypes>
+auto tweeny::tween<FirstValueType, RemainingValueTypes...>::render(uint32_t target_frame) const -> tween_value_t {
+  constexpr std::size_t ValuesCount = sizeof...(RemainingValueTypes) + 1;
+
+  const auto as_return_value = [](const auto & val) -> tween_value_t {
+    if constexpr (ValuesCount == 1) {
+      return std::get<0>(val);
+    } else {
+      return val;
+    }
+  };
+
+  if (key_frames.empty()) {
+    if constexpr (ValuesCount == 1) {
+      return FirstValueType{};
+    } else {
+      return typename key_frame_t::values_t{};
+    }
+  }
+
+  const auto & first_key_frame = key_frames.front();
+  if (target_frame <= first_key_frame.position) return as_return_value(first_key_frame.values);
+
+  const auto & last_key_frame = key_frames.back();
+  if (target_frame >= last_key_frame.position) return as_return_value(last_key_frame.values);
+
+  return interpolate_segment(target_frame, find_key_frame_index(target_frame));
 }
 
 template <typename FirstValueType, typename... RemainingValueTypes>
